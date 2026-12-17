@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "My TV Cast",
+    "slug": "mytvcast",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "platforms": ["ios"],
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.mytvcast.app",
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "My TV Cast talks to your TV on your home network to play videos on it.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true,
+          "NSAllowsArbitraryLoads": true
+        }
+      }
+    }
+  }
+}

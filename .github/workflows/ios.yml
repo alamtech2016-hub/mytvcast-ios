@@ -1,0 +1,68 @@
+name: iOS build (unsigned IPA)
+
+# Builds the app on a GitHub macOS machine and uploads an UNSIGNED .ipa.
+# You then sign + install it from Windows with Sideloadly (free Apple ID, 7-day certificate).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Checks (unit tests, typecheck)
+        run: |
+          npm test
+          npm run typecheck
+
+      # Continuous Native Generation: the ios/ folder is generated from app.json, never committed.
+      - name: Generate the native iOS project (and install pods)
+        run: npx expo prebuild --platform ios
+
+      - name: Build (Release, no code signing)
+        run: |
+          set -eo pipefail
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "workspace=$WORKSPACE scheme=$SCHEME"
+          xcodebuild -workspace "$WORKSPACE" -scheme "$SCHEME" \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee xcodebuild.log | tail -n 60
+
+      - name: Package the .ipa
+        run: |
+          set -eo pipefail
+          APP=$(ls -d build/Build/Products/Release-iphoneos/*.app | head -n1)
+          echo "app=$APP"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qr MyTVCast.ipa Payload
+          ls -lh MyTVCast.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyTVCast-ipa
+          path: MyTVCast.ipa
+          if-no-files-found: error
+
+      # If the build fails, keep the full log so it can be pasted back for debugging.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          if-no-files-found: ignore
