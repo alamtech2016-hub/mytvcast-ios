@@ -47,3 +47,8 @@ xcodebuild.log
 gradle.log
 *.apk
 *.ipa
+
+# Gradle build output / caches (local builds)
+build/
+.gradle/
+local.properties

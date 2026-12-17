@@ -69,7 +69,13 @@ export class UpnpError extends Error {
   }
 }
 
-export type FetchLike = (url: string, init?: any) => Promise<{ status: number; text(): Promise<string> }>;
+export interface FetchResponseLike {
+  status: number;
+  url?: string;
+  headers?: { get(name: string): string | null };
+  text(): Promise<string>;
+}
+export type FetchLike = (url: string, init?: any) => Promise<FetchResponseLike>;
 
 /** fetch with a hard timeout (the LG can stop answering for several seconds while it opens a stream). */
 export async function fetchText(url: string, init: any = {}, timeoutMs = 6000, fetchImpl: FetchLike = fetch as any): Promise<{ status: number; body: string }> {

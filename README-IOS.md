@@ -2,28 +2,32 @@
 
 Standalone phone version (no PC needed). One React Native codebase.
 
-- **Android (recommended):** cloud build produces an `.apk` you install directly. No expiry, multicast SSDP is
-  allowed, and a foreground service can keep the relay alive in the background (later milestone).
+- **Android (recommended):** cloud build produces an `.apk` you install directly. No expiry, automatic TV scan.
 - **iPhone:** cloud build produces an unsigned `.ipa` that Sideloadly signs with a free Apple ID (expires every
-  7 days; relay only works while the app is open).
+  7 days). No automatic scan (needs an Apple multicast entitlement): enter the TV address.
 
-## Roadmap
-1. **Hello phone** (this build): app + cloud build + install; reads the TV and sends one real DLNA command.
-2. TV connection: remembered TV, automatic discovery (SSDP on Android; port search on iPhone), Stop/status, plain http videos.
-3. In-app relay for https / header-protected / HLS videos.
-4. In-app browser that finds videos and casts them.
+## Milestones
+1. **Hello phone** - done: read the TV, one real DLNA command.
+2. **TV connection** (this build) - scan for the TV (SSDP; fallback network scan), remember it, re-find it
+   automatically when its IP/port changes, cast direct `http://` videos, Play/Pause/Stop + progress.
+3. **Relay** - https, header-protected and HLS videos (phone serves them to the TV). Not built yet.
+4. **In-app browser** that finds videos. Not built yet.
 
-## Workflows (.github/workflows)
-- `android.yml` -> artifact **MyTVCast-apk** (Ubuntu runner, free for public repos).
-- `ios.yml` -> artifact **MyTVCast-ipa** (macOS runner).
+## Layout
+- `src/core/*` - all protocol logic in plain TypeScript (UPnP/SOAP, DIDL, cast flow, discovery). Unit-tested in
+  Node against a fake LG renderer (`test/`). Ported from the PC companion, which was verified on the real TV.
+- `modules/tvnet` - small Kotlin Expo module: SSDP multicast (with a Wi-Fi MulticastLock) and fast TCP probes.
+- `src/useTvCast.ts` - app logic hook; `App.tsx` - UI.
+- `.github/workflows` - `android.yml` (APK), `ios.yml` (unsigned IPA).
 
 ## Known limits
-- iPhone: no automatic SSDP with a free Apple ID (needs an Apple multicast entitlement); relay stops when iOS suspends the app.
-- Android: release APK is signed with the Expo debug key (fine for your own phone, not for a store).
+- The TV decides what it can play; unsupported codecs are reported as "did not start playing".
+- Sources needing the relay (https, HLS, browser headers) are refused with an explanation until milestone 3.
 
 ## Develop
     npm install
-    npm test            # core logic, runs in Node
+    npm test            # core logic in Node (22 tests)
     npm run typecheck
     npm run bundle      # proves the JS bundle compiles
 The native projects are generated on the build machine (`expo prebuild`); never edit `ios/` or `android/` by hand.
+Local Windows builds of the APK fail in the C++ step (260-character path limit); use the GitHub workflow.
