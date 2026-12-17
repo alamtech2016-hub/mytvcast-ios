@@ -36,6 +36,10 @@ jobs:
       - name: Generate the native Android project
         run: npx expo prebuild --platform android --no-install
 
+      # Real HTTP end-to-end test of the Kotlin relay (Range, headers, HLS rewriting, access control).
+      - name: Relay test (JVM)
+        run: ./android/gradlew -p tools/relay-jvm run --no-daemon -q
+
       # The Expo template signs release builds with its debug keystore, which is fine for installing on your own phone.
       - name: Build release APK
         working-directory: android

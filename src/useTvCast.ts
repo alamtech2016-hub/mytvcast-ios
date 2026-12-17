@@ -1,8 +1,8 @@
 /**
- * All app logic in one hook; App.tsx only renders. Platform-specific bits (native scan module, streaming
- * fetch, storage) are injected here, so src/core stays testable in Node.
+ * All app logic in one hook; the screens only render. Platform-specific bits (native module, streaming fetch,
+ * storage) are injected here, so src/core stays testable in Node.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetch as streamingFetch } from 'expo/fetch';
 import tvnet from '../modules/tvnet';
 import { castUrl, getStatus, type Status } from './core/cast';
@@ -10,7 +10,8 @@ import { CastError } from './core/urlCheck';
 import { discover, fetchDevice, relocate, type TvDevice } from './core/discovery';
 import { DlnaRenderer } from './core/renderer';
 import { normalizeDescriptionUrl, UpnpError } from './core/upnp';
-import { loadTv, saveTv } from './storage';
+import { createPhoneRelay } from './relay';
+import { loadSettings, loadTv, saveSettings, saveTv } from './storage';
 
 export interface Banner { kind: 'ok' | 'warn' | 'err'; text: string }
 
@@ -26,6 +27,8 @@ export function explain(e: unknown): string {
   return msg;
 }
 
+export interface CastRequest { url: string; title?: string; headers?: Record<string, string> }
+
 export function useTvCast() {
   const [tv, setTv] = useState<TvDevice | null>(null);
   const [savedName, setSavedName] = useState<string | null>(null); // remembered but not (yet) reachable
@@ -36,8 +39,15 @@ export function useTvCast() {
   const [casting, setCasting] = useState(false);
   const [banner, setBanner] = useState<Banner | null>(null);
   const [ready, setReady] = useState(false);
+  const [routeThroughPhone, setRouteState] = useState(false);
+
+  const relay = useMemo(() => (tvnet ? createPhoneRelay(tvnet) : null), []);
   const failures = useRef(0);
   const relocating = useRef(false);
+  const last = useRef<{ token: string | null; kind: 'direct' | 'hls'; via: 'direct' | 'relay' } | null>(null);
+  const idlePolls = useRef(0);
+
+  const setRoute = useCallback((v: boolean) => { setRouteState(v); saveSettings({ routeThroughPhone: v }); }, []);
 
   const select = useCallback(async (d: TvDevice) => {
     setTv(d); setSavedName(d.name); failures.current = 0;
@@ -60,9 +70,10 @@ export function useTvCast() {
     }
   }, [select]);
 
-  // On start: load the remembered TV; if its address no longer answers, look for it by its UDN.
+  // On start: load settings and the remembered TV; if its address no longer answers, look for it by its UDN.
   useEffect(() => {
     (async () => {
+      setRouteState((await loadSettings()).routeThroughPhone);
       const saved = await loadTv();
       if (saved) {
         setSavedName(saved.name);
@@ -103,32 +114,53 @@ export function useTvCast() {
     setScanning(false);
   }, [select]);
 
-  const forget = useCallback(async () => {
-    await saveTv(null);
-    setTv(null); setSavedName(null); setDevices([]); setStatus({ state: 'unreachable', position: null, duration: null });
-  }, []);
-
   const renderer = useCallback(() => (tv ? new DlnaRenderer(tv.avTransport) : null), [tv]);
 
-  const cast = useCallback(async (url: string, title?: string) => {
+  const endPlayback = useCallback(async () => { last.current = null; idlePolls.current = 0; await relay?.release(); }, [relay]);
+
+  const forget = useCallback(async () => {
+    await saveTv(null); await endPlayback();
+    setTv(null); setSavedName(null); setDevices([]); setStatus({ state: 'unreachable', position: null, duration: null });
+  }, [endPlayback]);
+
+  /** Returns true when the cast started. */
+  const cast = useCallback(async (req: CastRequest): Promise<boolean> => {
     const r = renderer();
-    if (!r) { setBanner({ kind: 'err', text: 'Select a TV first (press Scan).' }); return; }
+    if (!r || !tv) { setBanner({ kind: 'err', text: 'Select a TV first (Scan on the TV tab).' }); return false; }
     setCasting(true); setBanner(null);
     try {
-      const res = await castUrl(r, { url: url.trim(), title }, { checkFetch: streamingFetch as any });
-      setBanner({ kind: res.warnings.length ? 'warn' : 'ok', text: `Playing on ${tv?.name}.${res.warnings.length ? ' ' + res.warnings.join(' ') : ''}` });
+      const res = await castUrl(r, { url: req.url.trim(), title: req.title, headers: req.headers, routeThroughPhone }, {
+        checkFetch: streamingFetch as any, relay: relay ?? undefined, tvIp: tv.ip,
+      });
+      last.current = { token: res.token, kind: res.kind, via: res.via };
+      idlePolls.current = 0;
+      if (res.via === 'relay') await relay?.keepAlive(`Casting to ${tv.name}`); // keep serving with the screen off
+      setBanner({ kind: res.warnings.length ? 'warn' : 'ok', text: `Playing on ${tv.name}${res.via === 'relay' ? ' (through this phone)' : ''}.${res.warnings.length ? ' ' + res.warnings.join(' ') : ''}` });
+      setCasting(false);
+      return true;
     } catch (e) {
       setBanner({ kind: 'err', text: explain(e) });
+      setCasting(false);
+      return false;
     }
-    setCasting(false);
-  }, [renderer, tv]);
+  }, [renderer, tv, relay, routeThroughPhone]);
 
   const control = useCallback(async (action: 'play' | 'pause' | 'stop') => {
     const r = renderer();
     if (!r) return;
-    try { await r[action](); setStatus(await getStatus(r)); }
-    catch (e) { setBanner({ kind: 'err', text: explain(e) }); }
-  }, [renderer]);
+    try {
+      await r[action]();
+      if (action === 'stop') await endPlayback();
+      setStatus(await getStatus(r, hlsInfo()));
+    } catch (e) { setBanner({ kind: 'err', text: explain(e) }); }
+    // eslint-disable-next-line @typescript-eslint/no-use-before-define
+    function hlsInfo() { return last.current?.kind === 'hls' && last.current.token && relay ? { relay, token: last.current.token } : null; }
+  }, [renderer, endPlayback, relay]);
+
+  const relayLog = useCallback(async () => {
+    const lines = relay ? await relay.log() : [];
+    setBanner({ kind: 'warn', text: lines.length ? lines.slice(-14).join('\n') : 'The relay has not logged anything yet.' });
+  }, [relay]);
 
   // Poll the TV while one is selected. Two failures in a row => its address probably changed: look for it again.
   useEffect(() => {
@@ -136,16 +168,26 @@ export function useTvCast() {
     let stopped = false;
     const tick = async () => {
       const r = new DlnaRenderer(tv.avTransport, undefined, 4000);
-      const s = await getStatus(r);
+      const l = last.current;
+      const s = await getStatus(r, l?.kind === 'hls' && l.token && relay ? { relay, token: l.token } : null);
       if (stopped) return;
       setStatus(s);
       failures.current = s.state === 'unreachable' ? failures.current + 1 : 0;
-      if (failures.current === 2 && tv) { findAgain({ id: tv.id, ip: tv.ip, name: tv.name }); }
+      if (failures.current === 2) findAgain({ id: tv.id, ip: tv.ip, name: tv.name });
+      // playback finished by itself or from the TV remote: stop the foreground service after a few idle polls
+      if (l?.via === 'relay') {
+        idlePolls.current = ['stopped', 'idle', 'error', 'unreachable'].includes(s.state) ? idlePolls.current + 1 : 0;
+        if (idlePolls.current >= 4) endPlayback();
+      }
     };
     tick();
     const id = setInterval(tick, 1500);
     return () => { stopped = true; clearInterval(id); };
-  }, [tv, findAgain]);
+  }, [tv, findAgain, relay, endPlayback]);
 
-  return { ready, tv, savedName, devices, scanning, progress, status, casting, banner, setBanner, scan, select, connectManual, forget, cast, control, canScan: !!tvnet };
+  return {
+    ready, tv, savedName, devices, scanning, progress, status, casting, banner, setBanner,
+    scan, select, connectManual, forget, cast, control, relayLog,
+    routeThroughPhone, setRoute, canScan: !!tvnet, canRelay: !!relay,
+  };
 }

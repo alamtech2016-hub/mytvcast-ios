@@ -19,7 +19,7 @@ export class FakeRenderer {
   state = 'NO_MEDIA_PRESENT';
   uri = '';
   udn = 'uuid:fake-phone-test';
-  opts = { rejectMetadata: false, failPlayback: false, play701Times: 0, stallState: 0 };
+  opts = { rejectMetadata: false, failPlayback: false, play701Times: 0, stallState: 0, rejectMime: '', lgHls: false };
   server!: http.Server;
   port = 0;
 
@@ -67,9 +67,13 @@ export class FakeRenderer {
       switch (action) {
         case 'SetAVTransportURI':
           if (this.opts.rejectMetadata && args.CurrentURIMetaData) return this.fault(res, 714, 'Illegal MIME-Type');
-          this.uri = args.CurrentURI; this.state = 'STOPPED';
+          if (this.opts.rejectMime && (args.CurrentURIMetaData || '').includes(this.opts.rejectMime)) return this.fault(res, 714, 'Illegal MIME-Type');
+          this.uri = args.CurrentURI;
+          // real LG behaviour with HLS: it starts by itself and its DLNA state stays at TRANSITIONING
+          this.state = this.opts.lgHls && /\.m3u8$/.test(args.CurrentURI) ? 'TRANSITIONING' : 'STOPPED';
           return this.ok(res, action);
         case 'Play':
+          if (this.opts.lgHls && /\.m3u8$/.test(this.uri)) return this.fault(res, 701, 'Transition not available');
           if (this.opts.play701Times > 0) { this.opts.play701Times--; return this.fault(res, 701, 'Transition not available'); }
           this.state = this.opts.failPlayback ? 'STOPPED' : 'PLAYING';
           return this.ok(res, action);
@@ -91,6 +95,12 @@ export function startMediaServer(): Promise<{ server: http.Server; base: string 
   const data = Buffer.alloc(200_000, 7);
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
+    // HLS fixtures: playlists served as text/plain on purpose
+    const pl = (body: string) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(body); };
+    if (url.startsWith('/master.m3u8')) return pl('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.4d401e,mp4a.40.2"\nv/360.m3u8\n');
+    if (url.startsWith('/live.m3u8')) return pl('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg.ts\n');
+    if (url.startsWith('/drm.m3u8')) return pl('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x",KEYFORMAT="com.apple.streamingkeydelivery"\n#EXTINF:6,\na.ts\n#EXT-X-ENDLIST\n');
+    if (url.startsWith('/badlist.m3u8')) return pl('<html>not a playlist</html>');
     if (url.startsWith('/forbidden')) { res.writeHead(403); return res.end(); }
     if (url.startsWith('/gone')) { res.writeHead(404); return res.end(); }
     if (url.startsWith('/page')) { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html></html>'); }

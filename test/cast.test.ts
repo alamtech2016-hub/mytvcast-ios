@@ -10,7 +10,7 @@ let fake: FakeRenderer;
 let media: Awaited<ReturnType<typeof startMediaServer>>;
 let tv: DlnaRenderer;
 
-const deps = { checkFetch: fetch as any, allowLocal: true };
+const deps = { checkFetch: fetch as any, allowLocal: true, tvIp: '127.0.0.1' };
 
 test.before(async () => {
   fake = await new FakeRenderer().start();
@@ -20,7 +20,7 @@ test.before(async () => {
   tv = new DlnaRenderer(device.avTransport, undefined, 400);
 });
 test.after(async () => { media.server.close(); await fake.stop(); });
-test.beforeEach(() => { fake.calls.length = 0; fake.opts = { rejectMetadata: false, failPlayback: false, play701Times: 0, stallState: 0 }; });
+test.beforeEach(() => { fake.calls.length = 0; fake.opts = { rejectMetadata: false, failPlayback: false, play701Times: 0, stallState: 0, rejectMime: '', lgHls: false }; });
 
 test('cast MP4: exact SOAP sequence Stop -> SetAVTransportURI(+DIDL) -> Play, then playing', async () => {
   const r = await castUrl(tv, { url: `${media.base}/video.mp4?a=1&b=2`, title: 'Tom & Jerry' }, deps);
@@ -73,15 +73,7 @@ test('URL problems fail BEFORE the TV is touched, with specific codes', async ()
 });
 
 test('localhost URLs are refused (the TV cannot reach the phone itself)', async () => {
-  await assert.rejects(castUrl(tv, { url: `${media.base}/video.mp4` }, { checkFetch: fetch as any }), (e: any) => e.code === 'URL_LOOPBACK');
-});
-
-test('sources that need the relay are refused honestly for now (https, HLS, browser headers)', async () => {
-  const noTv = async (url: string, headers?: Record<string, string>) => castUrl(tv, { url, headers }, { checkFetch: (async (u: string) => ({ status: 200, url: u, headers: { get: (n: string) => (n === 'content-type' ? 'video/mp4' : null) }, text: async () => '' })) as any, allowLocal: true });
-  await assert.rejects(noTv('https://cdn.example.com/v.mp4'), (e: any) => e.code === 'NEEDS_RELAY' && /https/.test(e.message));
-  await assert.rejects(noTv('http://cdn.example.com/live/master.m3u8'), (e: any) => e.code === 'NEEDS_RELAY' && /HLS/.test(e.message));
-  await assert.rejects(noTv('http://cdn.example.com/v.mp4', { referer: 'http://site/' }), (e: any) => e.code === 'NEEDS_RELAY' && /headers/.test(e.message));
-  assert.equal(fake.calls.length, 0);
+  await assert.rejects(castUrl(tv, { url: `${media.base}/video.mp4` }, { checkFetch: fetch as any, tvIp: '127.0.0.1' }), (e: any) => e.code === 'URL_LOOPBACK');
 });
 
 test('status: playing with position/duration; unreachable (no throw) when the TV is gone', async () => {

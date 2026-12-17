@@ -17,6 +17,23 @@ export async function loadTv(): Promise<SavedTv | null> {
   }
 }
 
+export interface Settings { routeThroughPhone: boolean }
+const SETTINGS_KEY = 'mytvcast.settings.v1';
+
+export async function loadSettings(): Promise<Settings> {
+  try {
+    const raw = await AsyncStorage.getItem(SETTINGS_KEY);
+    const v = raw ? JSON.parse(raw) : {};
+    return { routeThroughPhone: v?.routeThroughPhone === true };
+  } catch {
+    return { routeThroughPhone: false };
+  }
+}
+
+export async function saveSettings(s: Settings): Promise<void> {
+  try { await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* not fatal */ }
+}
+
 export async function saveTv(tv: TvDevice | null): Promise<void> {
   try {
     if (!tv) await AsyncStorage.removeItem(KEY);

@@ -2,8 +2,10 @@ package expo.modules.tvnet
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.util.Log
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.tvnet.relay.Relay
 import java.net.DatagramPacket
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -36,6 +38,54 @@ class TvNetModule : Module() {
 
     // This phone's Wi-Fi IPv4 address (null when not on Wi-Fi).
     AsyncFunction("wifiIp") { -> wifiInterface()?.let { ipv4Of(it)?.hostAddress } }
+
+    // This phone's address on the same subnet as the TV: the address the TV must use to reach the relay.
+    AsyncFunction("lanIpFor") { tvIp: String -> lanIpFor(tvIp) }
+
+    // ---- relay (see relay/Relay.kt) ----
+    AsyncFunction("relayStart") { port: Int -> relay.start(port) }
+    AsyncFunction("relayStop") { -> relay.stop() }
+    AsyncFunction("relaySetTv") { ip: String -> allowedClients.clear(); allowedClients.add(ip) }
+    AsyncFunction("relayRegister") { url: String, mime: String, headers: Map<String, String>, kind: String ->
+      val r = relay.register(url, mime, headers, kind)
+      mapOf("token" to r.token, "path" to r.path)
+    }
+    AsyncFunction("relayStats") { token: String ->
+      val s = relay.stats(token)
+      mapOf("hits" to s.hits.toDouble(), "segHits" to s.segHits.toDouble(), "lastSegAt" to s.lastSegAt.toDouble())
+    }
+    AsyncFunction("relayLog") { -> relay.recentLines() }
+
+    // Foreground service so playback keeps going with the screen off.
+    AsyncFunction("startKeepAlive") { title: String ->
+      RelayService.start((appContext.reactContext ?: throw IllegalStateException("Android context is not available")).applicationContext, title)
+    }
+    AsyncFunction("stopKeepAlive") { -> appContext.reactContext?.applicationContext?.let { RelayService.stop(it) } }
+  }
+
+  // Only the selected TV and this phone itself may use the relay.
+  private val allowedClients = java.util.concurrent.CopyOnWriteArraySet<String>()
+  private val relay = Relay(allowClient = { ip -> isAllowedClient(ip) }, logSink = { Log.i("MyTVCast", it) })
+
+  private fun isAllowedClient(ip: String): Boolean {
+    if (ip in allowedClients || ip == "127.0.0.1" || ip == "::1" || ip == "0:0:0:0:0:0:0:1") return true
+    return NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().any { n -> n.inetAddresses.toList().any { it.hostAddress?.substringBefore('%') == ip } }
+  }
+
+  private fun lanIpFor(tvIp: String): String? {
+    fun toInt(a: Inet4Address) = a.address.fold(0L) { acc, b -> (acc shl 8) or (b.toLong() and 0xff) }
+    val tv = try { InetAddress.getByName(tvIp) as? Inet4Address } catch (e: Exception) { null }
+    if (tv != null) {
+      for (n in NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()) {
+        for (ia in n.interfaceAddresses) {
+          val a = ia.address as? Inet4Address ?: continue
+          if (a.isLoopbackAddress) continue
+          val mask = if (ia.networkPrefixLength.toInt() == 0) 0L else (0xFFFFFFFFL shl (32 - ia.networkPrefixLength.toInt())) and 0xFFFFFFFFL
+          if ((toInt(a) and mask) == (toInt(tv) and mask)) return a.hostAddress
+        }
+      }
+    }
+    return wifiInterface()?.let { ipv4Of(it)?.hostAddress } // fallback: the Wi-Fi address
   }
 
   private fun ipv4Of(n: NetworkInterface): Inet4Address? =
