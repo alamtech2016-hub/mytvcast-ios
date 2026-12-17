@@ -44,4 +44,6 @@ yarn-error.*
 /ios
 /android
 xcodebuild.log
+gradle.log
+*.apk
 *.ipa

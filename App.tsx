@@ -21,7 +21,10 @@ function explain(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   if (/abort/i.test(msg)) return 'The TV did not answer in time. Is it ON (not standby) and on the same Wi-Fi as this phone?';
   if (/network request failed/i.test(msg)) {
-    return 'Could not reach the TV.\n• Settings → Privacy & Security → Local Network → My TV Cast must be ON.\n• The phone must be on the same Wi-Fi as the TV.\n• The first time, iOS asks for permission: allow it, then press the button again.';
+    const perm = Platform.OS === 'ios'
+      ? '• Settings → Privacy & Security → Local Network → My TV Cast must be ON.\n• The first time, iOS asks for permission: allow it, then press the button again.'
+      : '• Make sure mobile data/VPN/"private DNS" are not routing around Wi-Fi.\n• If Android asks for permission to access nearby/local devices, allow it and try again.';
+    return `Could not reach the TV.\n${perm}\n• The phone must be on the same Wi-Fi as the TV (not a guest network), and the TV must be ON.`;
   }
   return msg;
 }
